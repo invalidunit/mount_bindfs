@@ -34,4 +34,8 @@
 "Path does not exist, please apply mount first" = "Path does not exist, please apply mount first";
 "Mount attempted" = "Mount attempted";
 "Filza not installed" = "Filza not installed";
+"Fila not installed" = "Fila not installed";
 "RELOAD DELAY" = "Reload Delay";
+"OPEN WITH" = "OPEN WITH";
+"Filza" = "Filza";
+"Fila" = "Fila";

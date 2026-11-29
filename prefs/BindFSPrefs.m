@@ -26,7 +26,7 @@
     self.tableView = [[UITableView alloc] initWithFrame:CGRectZero style:UITableViewStyleInsetGrouped];
 }
 
-- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 3; }
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 4; }
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section { return 1; }
 
 - (UIView *)tableView:(UITableView *)tableView viewForHeaderInSection:(NSInteger)section {
@@ -34,8 +34,10 @@
     UILabel *label = [[UILabel alloc] initWithFrame:CGRectMake(4, 10, 250, 24)];
     label.font = [UIFont systemFontOfSize:13];
     label.textColor = [UIColor secondaryLabelColor];
-    label.text = (section == 0) ? BindFSLoc(@"CUSTOM MOUNT ROOT") : 
-                 (section == 1) ? BindFSLoc(@"RELOAD METHOD") : BindFSLoc(@"RELOAD DELAY");
+    if (section == 0) label.text = BindFSLoc(@"CUSTOM MOUNT ROOT");
+    else if (section == 1) label.text = BindFSLoc(@"RELOAD METHOD");
+    else if (section == 2) label.text = BindFSLoc(@"RELOAD DELAY");
+    else label.text = BindFSLoc(@"OPEN WITH");
     [header addSubview:label];
     return header;
 }
@@ -72,7 +74,7 @@
         seg.selectedSegmentIndex = (mode == 2) ? 1 : 0;
         [seg addTarget:self action:@selector(modeChanged:) forControlEvents:UIControlEventValueChanged];
         [cell.contentView addSubview:seg];
-    } else {
+    } else if (indexPath.section == 2) {
         // 重载延时 - 滑块 + 加减按钮
         CGFloat width = cell.contentView.bounds.size.width;
         
@@ -111,6 +113,17 @@
         plusBtn.tag = 103;
         [plusBtn addTarget:self action:@selector(delayAdjust:) forControlEvents:UIControlEventTouchUpInside];
         [cell.contentView addSubview:plusBtn];
+    } else {
+        UISegmentedControl *seg = [[UISegmentedControl alloc] initWithItems:@[
+            BindFSLoc(@"Filza"),
+            BindFSLoc(@"Fila")
+        ]];
+        seg.frame = CGRectMake(16, 8, cell.contentView.bounds.size.width - 32, 32);
+        seg.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+        NSString *opener = self.prefs[@"opener"];
+        seg.selectedSegmentIndex = [opener isEqualToString:@"fila"] ? 1 : 0;
+        [seg addTarget:self action:@selector(openerChanged:) forControlEvents:UIControlEventValueChanged];
+        [cell.contentView addSubview:seg];
     }
     return cell;
 }
@@ -136,6 +149,11 @@
     self.prefs[@"sleep"] = @(val);
     UILabel *label = [slider.superview viewWithTag:102];
     label.text = [NSString stringWithFormat:@"%.1fs", val];
+    if (self.saveBlock) self.saveBlock();
+}
+
+- (void)openerChanged:(UISegmentedControl *)seg {
+    self.prefs[@"opener"] = (seg.selectedSegmentIndex == 1) ? @"fila" : @"filza";
     if (self.saveBlock) self.saveBlock();
 }
 
@@ -185,6 +203,7 @@
     if (!self.prefs[@"Enable"]) self.prefs[@"Enable"] = @YES;
     if (!self.prefs[@"root"]) self.prefs[@"root"] = @".jbroot/bindfs";
     if (!self.prefs[@"reboot"]) self.prefs[@"reboot"] = @1;
+    if (!self.prefs[@"opener"]) self.prefs[@"opener"] = @"filza";
     if (!self.prefs[@"path"]) self.prefs[@"path"] = [NSMutableArray array];
     else self.prefs[@"path"] = [self.prefs[@"path"] mutableCopy];
 }
@@ -493,6 +512,7 @@
     [c addAction:[UIAlertAction actionWithTitle:BindFSLoc(@"Reset") style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
         self.prefs[@"root"] = @".jbroot/bindfs";
         self.prefs[@"reboot"] = @1;
+        self.prefs[@"opener"] = @"filza";
         self.prefs[@"path"] = [NSMutableArray array];
         [self savePrefs];
         [self.tableView reloadData];
@@ -519,9 +539,10 @@
 }
 
 - (void)openInFilza:(NSString *)path {
-    // 检查 Filza 是否安装
-    if (![[UIApplication sharedApplication] canOpenURL:[NSURL URLWithString:@"filza://"]]) {
-        [self showPathError:BindFSLoc(@"Filza not installed")];
+    BOOL useFila = [self.prefs[@"opener"] isEqualToString:@"fila"];
+    NSString *scheme = useFila ? @"fila" : @"filza";
+    if (![[UIApplication sharedApplication] canOpenURL:[NSURL URLWithString:[scheme stringByAppendingString:@"://"]]]) {
+        [self showPathError:BindFSLoc(useFila ? @"Fila not installed" : @"Filza not installed")];
         return;
     }
     NSString *root = self.prefs[@"root"] ?: @".jbroot/bindfs";
@@ -552,7 +573,7 @@
     // 解析成真实路径传给 Filza
     char real[PATH_MAX];
     const char *realPath = realpath(resolved, real) ? real : resolved;
-    NSString *url = [NSString stringWithFormat:@"filza://view%@", @(realPath)];
+    NSString *url = [NSString stringWithFormat:@"%@://view%@", scheme, @(realPath)];
     [[UIApplication sharedApplication] openURL:[NSURL URLWithString:url] options:@{} completionHandler:nil];
 }
 
