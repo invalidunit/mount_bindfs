@@ -672,25 +672,28 @@ int main(int argc, char *argv[]) {
         if (sleep_cf && CFGetTypeID(sleep_cf) == CFNumberGetTypeID()) {
             CFNumberGetValue(sleep_cf, kCFNumberFloatType, &sleep_sec);
         }
-        if (sleep_sec > 0) {
-            printf("[=] Sleep %.1f seconds...\n", sleep_sec);
-            usleep((useconds_t)(sleep_sec * 1000000));
-        }
         
         CFNumberRef reboot_cf = CFDictionaryGetValue(prefs, CFSTR("reboot"));
-        int mode = 1;
+        int mode = 0;
         if (reboot_cf && CFGetTypeID(reboot_cf) == CFNumberGetTypeID()) {
             CFNumberGetValue(reboot_cf, kCFNumberIntType, &mode);
         }
-        
-        if (mode == 2) {
-            printf("[=] Restart desktop...\n");
-            run_cmd(jbroot("/usr/bin/killall"), "-9", "cfprefsd");
-            run_cmd(jbroot("/usr/bin/killall"), "-9", "backboardd");
+        if (mode == 0) {
+            printf("[=] No reload\n");
         } else {
-            printf("[=] Reboot userspace...\n");
-            execl(jbroot("/usr/bin/launchctl"), "launchctl", "reboot", "userspace", (char *)NULL);
-            perror("execl launchctl failed");
+            if (sleep_sec > 0) {
+                printf("[=] Sleep %.1f seconds...\n", sleep_sec);
+                usleep((useconds_t)(sleep_sec * 1000000));
+            }
+            if (mode == 2) {
+                printf("[=] Restart desktop...\n");
+                run_cmd(jbroot("/usr/bin/killall"), "-9", "cfprefsd");
+                run_cmd(jbroot("/usr/bin/killall"), "-9", "backboardd");
+            } else {
+                printf("[=] Reboot userspace...\n");
+                execl(jbroot("/usr/bin/launchctl"), "launchctl", "reboot", "userspace", (char *)NULL);
+                perror("execl launchctl failed");
+            }
         }
     }
     

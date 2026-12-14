@@ -23,6 +23,7 @@ int main(int argc, char *argv[]) {
     } else if (argc > 2 && !strcmp(argv[1], "reboot")) {
         // 直接处理重启
         int mode = atoi(argv[2]);
+        if (mode == 0) return 0;
         if (mode == 2) {
             pid_t pid = fork();
             if (pid == 0) {

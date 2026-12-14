@@ -26,10 +26,23 @@
     self.tableView = [[UITableView alloc] initWithFrame:CGRectZero style:UITableViewStyleInsetGrouped];
 }
 
-- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 4; }
+- (BOOL)showsReloadDelay {
+    return [self.prefs[@"reboot"] integerValue] != 0;
+}
+
+// 不重载时没有第 2 节（重载延时），后面的节号往前挪
+- (NSInteger)logicalSection:(NSInteger)section {
+    if (![self showsReloadDelay] && section >= 2) return section + 1;
+    return section;
+}
+
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
+    return [self showsReloadDelay] ? 4 : 3;
+}
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section { return 1; }
 
 - (UIView *)tableView:(UITableView *)tableView viewForHeaderInSection:(NSInteger)section {
+    section = [self logicalSection:section];
     UIView *header = [[UIView alloc] initWithFrame:CGRectMake(0, 0, tableView.bounds.size.width, 40)];
     UILabel *label = [[UILabel alloc] initWithFrame:CGRectMake(4, 10, 250, 24)];
     label.font = [UIFont systemFontOfSize:13];
@@ -49,10 +62,11 @@
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+    NSInteger section = [self logicalSection:indexPath.section];
     UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
     cell.selectionStyle = UITableViewCellSelectionStyleNone;
     
-    if (indexPath.section == 0) {
+    if (section == 0) {
         // 自定义挂载根 - 左对齐输入框
         UITextField *tf = [[UITextField alloc] initWithFrame:CGRectMake(16, 0, cell.contentView.bounds.size.width - 32, 44)];
         tf.text = self.prefs[@"root"];
@@ -62,19 +76,23 @@
         tf.autoresizingMask = UIViewAutoresizingFlexibleWidth;
         [tf addTarget:self action:@selector(rootChanged:) forControlEvents:UIControlEventEditingDidEnd];
         [cell.contentView addSubview:tf];
-    } else if (indexPath.section == 1) {
+    } else if (section == 1) {
         // 生效方式 - 左右选择
         UISegmentedControl *seg = [[UISegmentedControl alloc] initWithItems:@[
+            BindFSLoc(@"No Reload"),
             BindFSLoc(@"Reboot Userspace"),
             BindFSLoc(@"Restart Desktop")
         ]];
         seg.frame = CGRectMake(16, 8, cell.contentView.bounds.size.width - 32, 32);
         seg.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+        seg.apportionsSegmentWidthsByContent = YES;
+        [seg setTitleTextAttributes:@{NSFontAttributeName: [UIFont systemFontOfSize:12]} forState:UIControlStateNormal];
         NSInteger mode = [self.prefs[@"reboot"] integerValue];
-        seg.selectedSegmentIndex = (mode == 2) ? 1 : 0;
+        if (mode < 0 || mode > 2) mode = 0;
+        seg.selectedSegmentIndex = mode;
         [seg addTarget:self action:@selector(modeChanged:) forControlEvents:UIControlEventValueChanged];
         [cell.contentView addSubview:seg];
-    } else if (indexPath.section == 2) {
+    } else if (section == 2) {
         // 重载延时 - 滑块 + 加减按钮
         CGFloat width = cell.contentView.bounds.size.width;
         
@@ -129,7 +147,10 @@
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
+    section = [self logicalSection:section];
+    if (section == 0) return BindFSLoc(@"Mount root note");
     if (section == 1) return BindFSLoc(@"Reload note");
+    if (section == 2) return BindFSLoc(@"Reload delay note");
     return nil;
 }
 
@@ -139,8 +160,15 @@
 }
 
 - (void)modeChanged:(UISegmentedControl *)seg {
-    self.prefs[@"reboot"] = @(seg.selectedSegmentIndex == 1 ? 2 : 1);
+    BOOL wasShown = [self showsReloadDelay];
+    self.prefs[@"reboot"] = @(seg.selectedSegmentIndex);
     if (self.saveBlock) self.saveBlock();
+    if (wasShown == [self showsReloadDelay]) return;
+    [self.tableView performBatchUpdates:^{
+        NSIndexSet *delay = [NSIndexSet indexSetWithIndex:2];
+        if (wasShown) [self.tableView deleteSections:delay withRowAnimation:UITableViewRowAnimationFade];
+        else [self.tableView insertSections:delay withRowAnimation:UITableViewRowAnimationFade];
+    } completion:nil];
 }
 
 - (void)delayChanged:(UISlider *)slider {
@@ -187,22 +215,14 @@
     self.title = BindFSLoc(@"BindFS");
     self.tableView = [[UITableView alloc] initWithFrame:CGRectZero style:UITableViewStyleInsetGrouped];
     [self loadPrefs];
-    UIBarButtonItem *mountBtn = [[UIBarButtonItem alloc] initWithTitle:BindFSLoc(@"Mount Now")
-                                                                   style:UIBarButtonItemStylePlain
-                                                                  target:self
-                                                                  action:@selector(mountNow)];
-    UIBarButtonItem *reloadBtn = [[UIBarButtonItem alloc] initWithTitle:BindFSLoc(@"Reload")
-                                                                   style:UIBarButtonItemStyleDone
-                                                                  target:self
-                                                                  action:@selector(reloadNow)];
-    self.navigationItem.rightBarButtonItems = @[reloadBtn, mountBtn];
+    [self updateNavButtons];
 }
 
 - (void)loadPrefs {
     self.prefs = [[NSDictionary dictionaryWithContentsOfFile:[self prefsPath]] mutableCopy] ?: [NSMutableDictionary dictionary];
     if (!self.prefs[@"Enable"]) self.prefs[@"Enable"] = @YES;
     if (!self.prefs[@"root"]) self.prefs[@"root"] = @".jbroot/bindfs";
-    if (!self.prefs[@"reboot"]) self.prefs[@"reboot"] = @1;
+    if (!self.prefs[@"reboot"]) self.prefs[@"reboot"] = @0;
     if (!self.prefs[@"opener"]) self.prefs[@"opener"] = @"filza";
     if (!self.prefs[@"path"]) self.prefs[@"path"] = [NSMutableArray array];
     else self.prefs[@"path"] = [self.prefs[@"path"] mutableCopy];
@@ -210,6 +230,24 @@
 
 - (void)savePrefs {
     [self.prefs writeToFile:[self prefsPath] atomically:YES];
+}
+
+- (void)updateNavButtons {
+    BOOL noReload = [self.prefs[@"reboot"] integerValue] == 0;
+    UIBarButtonItem *mountBtn = [[UIBarButtonItem alloc] initWithTitle:BindFSLoc(@"Mount Now")
+                                                                   style:UIBarButtonItemStylePlain
+                                                                  target:self
+                                                                  action:@selector(mountNow)];
+    UIBarButtonItem *reloadBtn = [[UIBarButtonItem alloc] initWithTitle:BindFSLoc(noReload ? @"Restart Desktop" : @"Reload")
+                                                                   style:UIBarButtonItemStyleDone
+                                                                  target:self
+                                                                  action:@selector(reloadNow)];
+    self.navigationItem.rightBarButtonItems = @[reloadBtn, mountBtn];
+}
+
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    [self updateNavButtons];
 }
 
 - (void)toggleEdit {
@@ -279,6 +317,12 @@
     return section == 1 ? 40 : UITableViewAutomaticDimension;
 }
 
+- (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
+    if (tableView.tag == 999) return nil;
+    if (section == 1) return BindFSLoc(@"Planned mounts note");
+    return nil;
+}
+
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
     // credits 页面
     if (tableView.tag == 999) {
@@ -338,7 +382,10 @@
 - (void)showAdvancedSettings {
     AdvancedSettingsController *vc = [[AdvancedSettingsController alloc] init];
     vc.prefs = self.prefs;
-    vc.saveBlock = ^{ [self savePrefs]; };
+    vc.saveBlock = ^{
+        [self savePrefs];
+        [self updateNavButtons];
+    };
     [self.navigationController pushViewController:vc animated:YES];
 }
 
@@ -511,10 +558,11 @@
     [c addAction:[UIAlertAction actionWithTitle:BindFSLoc(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
     [c addAction:[UIAlertAction actionWithTitle:BindFSLoc(@"Reset") style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
         self.prefs[@"root"] = @".jbroot/bindfs";
-        self.prefs[@"reboot"] = @1;
+        self.prefs[@"reboot"] = @0;
         self.prefs[@"opener"] = @"filza";
         self.prefs[@"path"] = [NSMutableArray array];
         [self savePrefs];
+        [self updateNavButtons];
         [self.tableView reloadData];
     }]];
     [self presentViewController:c animated:YES completion:nil];
@@ -531,7 +579,9 @@
 }
 
 - (void)reloadNow {
-    NSInteger mode = [self.prefs[@"reboot"] integerValue] ?: 1;
+    // 0 不重载：按钮改成「重启桌面」，只重载桌面，不改已保存的设置
+    NSInteger mode = [self.prefs[@"reboot"] integerValue];
+    if (mode == 0) mode = 2;
     pid_t pid;
     const char *helper = jbroot("/usr/libexec/mount_bindfs/auto-bindfs-prefs");
     const char *argv[] = {helper, "reboot", [[NSString stringWithFormat:@"%ld", (long)mode] UTF8String], NULL};
