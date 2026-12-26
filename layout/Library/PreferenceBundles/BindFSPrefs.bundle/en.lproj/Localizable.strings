@@ -26,8 +26,13 @@
 "RELOAD METHOD" = "RELOAD METHOD";
 "Reload note" = "No Reload: only try to mount, without restarting any service\nReboot Userspace: fully reboot userspace\nRestart Desktop: only restart the desktop, for a quick look after changing fonts";
 "Open" = "Open";
+"Mount" = "Mount";
+"Unmount" = "Unmount";
+"Mounting" = "Mounting...";
+"Unmounting" = "Unmounting...";
+"Log" = "Log";
+"Copy" = "Copy";
 "Path does not exist, please apply mount first" = "Path does not exist, please apply mount first";
-"Mount attempted" = "Mount attempted";
 "Filza not installed" = "Filza not installed";
 "Fila not installed" = "Fila not installed";
 "RELOAD DELAY" = "Reload Delay";

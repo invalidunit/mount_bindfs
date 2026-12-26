@@ -1,5 +1,7 @@
 #import <UIKit/UIKit.h>
 #import <spawn.h>
+#import <sys/wait.h>
+#import <unistd.h>
 #import <objc/runtime.h>
 #import <stdlib.h>
 #include <roothide.h>
@@ -77,7 +79,7 @@
         [tf addTarget:self action:@selector(rootChanged:) forControlEvents:UIControlEventEditingDidEnd];
         [cell.contentView addSubview:tf];
     } else if (section == 1) {
-        // 生效方式 - 左右选择
+        // 重载方式
         UISegmentedControl *seg = [[UISegmentedControl alloc] initWithItems:@[
             BindFSLoc(@"No Reload"),
             BindFSLoc(@"Reboot Userspace"),
@@ -133,13 +135,13 @@
         [cell.contentView addSubview:plusBtn];
     } else {
         UISegmentedControl *seg = [[UISegmentedControl alloc] initWithItems:@[
-            BindFSLoc(@"Filza"),
-            BindFSLoc(@"Fila")
+            BindFSLoc(@"Fila"),
+            BindFSLoc(@"Filza")
         ]];
         seg.frame = CGRectMake(16, 8, cell.contentView.bounds.size.width - 32, 32);
         seg.autoresizingMask = UIViewAutoresizingFlexibleWidth;
         NSString *opener = self.prefs[@"opener"];
-        seg.selectedSegmentIndex = [opener isEqualToString:@"fila"] ? 1 : 0;
+        seg.selectedSegmentIndex = [opener isEqualToString:@"filza"] ? 1 : 0;
         [seg addTarget:self action:@selector(openerChanged:) forControlEvents:UIControlEventValueChanged];
         [cell.contentView addSubview:seg];
     }
@@ -181,7 +183,7 @@
 }
 
 - (void)openerChanged:(UISegmentedControl *)seg {
-    self.prefs[@"opener"] = (seg.selectedSegmentIndex == 1) ? @"fila" : @"filza";
+    self.prefs[@"opener"] = (seg.selectedSegmentIndex == 0) ? @"fila" : @"filza";
     if (self.saveBlock) self.saveBlock();
 }
 
@@ -223,7 +225,7 @@
     if (!self.prefs[@"Enable"]) self.prefs[@"Enable"] = @YES;
     if (!self.prefs[@"root"]) self.prefs[@"root"] = @".jbroot/bindfs";
     if (!self.prefs[@"reboot"]) self.prefs[@"reboot"] = @0;
-    if (!self.prefs[@"opener"]) self.prefs[@"opener"] = @"filza";
+    if (!self.prefs[@"opener"]) self.prefs[@"opener"] = @"fila";
     if (!self.prefs[@"path"]) self.prefs[@"path"] = [NSMutableArray array];
     else self.prefs[@"path"] = [self.prefs[@"path"] mutableCopy];
 }
@@ -415,12 +417,30 @@
         done(YES);
     }];
     edit.backgroundColor = [UIColor systemBlueColor];
+    return [UISwipeActionsConfiguration configurationWithActions:@[del, edit]];
+}
+
+- (UISwipeActionsConfiguration *)tableView:(UITableView *)tableView leadingSwipeActionsConfigurationForRowAtIndexPath:(NSIndexPath *)indexPath {
+    if (indexPath.section != 1 || [self.prefs[@"path"] count] == 0) return nil;
+    NSString *path = self.prefs[@"path"][indexPath.row];
     UIContextualAction *open = [UIContextualAction contextualActionWithStyle:UIContextualActionStyleNormal title:BindFSLoc(@"Open") handler:^(UIContextualAction *a, UIView *v, void (^done)(BOOL)) {
-        [self openInFilza:self.prefs[@"path"][indexPath.row]];
+        [self openMountedPath:path];
         done(YES);
     }];
     open.backgroundColor = [UIColor systemGreenColor];
-    return [UISwipeActionsConfiguration configurationWithActions:@[del, edit, open]];
+    UIContextualAction *mount = [UIContextualAction contextualActionWithStyle:UIContextualActionStyleNormal title:BindFSLoc(@"Mount") handler:^(UIContextualAction *a, UIView *v, void (^done)(BOOL)) {
+        [self runHelper:@[@"mount", path] title:BindFSLoc(@"Mounting")];
+        done(YES);
+    }];
+    mount.backgroundColor = [UIColor systemBlueColor];
+    UIContextualAction *unmount = [UIContextualAction contextualActionWithStyle:UIContextualActionStyleNormal title:BindFSLoc(@"Unmount") handler:^(UIContextualAction *a, UIView *v, void (^done)(BOOL)) {
+        [self runHelper:@[@"unmount", path] title:BindFSLoc(@"Unmounting")];
+        done(YES);
+    }];
+    unmount.backgroundColor = [UIColor systemOrangeColor];
+    UISwipeActionsConfiguration *config = [UISwipeActionsConfiguration configurationWithActions:@[open, mount, unmount]];
+    config.performsFirstActionWithFullSwipe = NO;
+    return config;
 }
 
 - (BOOL)tableView:(UITableView *)tableView canMoveRowAtIndexPath:(NSIndexPath *)indexPath {
@@ -559,7 +579,7 @@
     [c addAction:[UIAlertAction actionWithTitle:BindFSLoc(@"Reset") style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
         self.prefs[@"root"] = @".jbroot/bindfs";
         self.prefs[@"reboot"] = @0;
-        self.prefs[@"opener"] = @"filza";
+        self.prefs[@"opener"] = @"fila";
         self.prefs[@"path"] = [NSMutableArray array];
         [self savePrefs];
         [self updateNavButtons];
@@ -569,13 +589,126 @@
 }
 
 - (void)mountNow {
-    pid_t pid;
-    const char *helper = jbroot("/usr/libexec/mount_bindfs/auto-bindfs-prefs");
-    const char *argv[] = {helper, "mount", NULL};
-    posix_spawn(&pid, argv[0], NULL, NULL, (char **)argv, NULL);
-    UIAlertController *a = [UIAlertController alertControllerWithTitle:BindFSLoc(@"BindFS") message:BindFSLoc(@"Mount attempted") preferredStyle:UIAlertControllerStyleAlert];
-    [a addAction:[UIAlertAction actionWithTitle:BindFSLoc(@"OK") style:UIAlertActionStyleDefault handler:nil]];
-    [self presentViewController:a animated:YES completion:nil];
+    [self runHelper:@[@"mount"] title:BindFSLoc(@"Mounting")];
+}
+
+- (void)showLog:(NSString *)log {
+    UIViewController *vc = [[UIViewController alloc] init];
+    vc.title = BindFSLoc(@"Log");
+    vc.view.backgroundColor = [UIColor systemBackgroundColor];
+    vc.navigationItem.leftBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:BindFSLoc(@"Copy")
+                                                                             style:UIBarButtonItemStylePlain
+                                                                            target:self
+                                                                            action:@selector(copyLog)];
+    vc.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:BindFSLoc(@"OK")
+                                                                              style:UIBarButtonItemStyleDone
+                                                                             target:self
+                                                                             action:@selector(dismissLog)];
+    UITextView *tv = [[UITextView alloc] init];
+    tv.editable = NO;
+    tv.alwaysBounceVertical = YES;
+    tv.text = log.length ? log : @"";
+    tv.font = [UIFont monospacedSystemFontOfSize:13 weight:UIFontWeightRegular];
+    tv.textContainerInset = UIEdgeInsetsMake(16, 12, 16, 12);
+    tv.translatesAutoresizingMaskIntoConstraints = NO;
+    [vc.view addSubview:tv];
+    objc_setAssociatedObject(vc, "logTextView", tv, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    [NSLayoutConstraint activateConstraints:@[
+        [tv.topAnchor constraintEqualToAnchor:vc.view.topAnchor],
+        [tv.bottomAnchor constraintEqualToAnchor:vc.view.bottomAnchor],
+        [tv.leadingAnchor constraintEqualToAnchor:vc.view.leadingAnchor],
+        [tv.trailingAnchor constraintEqualToAnchor:vc.view.trailingAnchor],
+    ]];
+    UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:vc];
+    nav.modalPresentationStyle = UIModalPresentationPageSheet;
+    if (@available(iOS 15.0, *)) {
+        UISheetPresentationController *sheet = nav.sheetPresentationController;
+        sheet.prefersGrabberVisible = YES;
+        if (@available(iOS 16.0, *)) {
+            sheet.detents = @[UISheetPresentationControllerDetent.largeDetent];
+        }
+    }
+    [self presentViewController:nav animated:YES completion:nil];
+}
+
+- (void)copyLog {
+    UINavigationController *nav = (UINavigationController *)self.presentedViewController;
+    UITextView *tv = objc_getAssociatedObject(nav.topViewController, "logTextView");
+    if (![tv isKindOfClass:[UITextView class]] || !tv.text.length) return;
+    [tv becomeFirstResponder];
+    [tv selectAll:nil];
+    [UIPasteboard generalPasteboard].string = tv.text;
+}
+
+- (void)dismissLog {
+    [self dismissViewControllerAnimated:YES completion:nil];
+}
+
+// 先转圈，等 auto-bindfs-prefs 把 mount_bindfs 跑完，再关掉并打开日志
+- (void)runHelper:(NSArray<NSString *> *)args title:(NSString *)title {
+    UIAlertController *busy = [UIAlertController alertControllerWithTitle:title message:@"\n\n" preferredStyle:UIAlertControllerStyleAlert];
+    UIActivityIndicatorView *spinner = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium];
+    spinner.translatesAutoresizingMaskIntoConstraints = NO;
+    [spinner startAnimating];
+    [busy.view addSubview:spinner];
+    [NSLayoutConstraint activateConstraints:@[
+        [spinner.centerXAnchor constraintEqualToAnchor:busy.view.centerXAnchor],
+        [spinner.bottomAnchor constraintEqualToAnchor:busy.view.bottomAnchor constant:-20],
+    ]];
+    [self presentViewController:busy animated:YES completion:^{
+        NSString *helperPath = @(jbroot("/usr/libexec/mount_bindfs/auto-bindfs-prefs"));
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            NSString *msg = nil;
+            int fds[2];
+            if (pipe(fds) != 0) {
+                msg = @"pipe failed";
+            } else {
+                posix_spawn_file_actions_t fa;
+                posix_spawn_file_actions_init(&fa);
+                posix_spawn_file_actions_addclose(&fa, fds[0]);
+                posix_spawn_file_actions_adddup2(&fa, fds[1], STDOUT_FILENO);
+                posix_spawn_file_actions_adddup2(&fa, fds[1], STDERR_FILENO);
+                posix_spawn_file_actions_addclose(&fa, fds[1]);
+
+                NSMutableArray<NSString *> *all = [NSMutableArray arrayWithObject:helperPath];
+                [all addObjectsFromArray:args];
+                char **argv = calloc(all.count + 1, sizeof(char *));
+                for (NSUInteger i = 0; i < all.count; i++) argv[i] = (char *)all[i].UTF8String;
+
+                pid_t pid = 0;
+                int rc = posix_spawn(&pid, argv[0], &fa, NULL, argv, NULL);
+                posix_spawn_file_actions_destroy(&fa);
+                close(fds[1]);
+
+                NSMutableData *data = [NSMutableData data];
+                char buf[1024];
+                ssize_t n;
+                while ((n = read(fds[0], buf, sizeof(buf))) > 0) [data appendBytes:buf length:(NSUInteger)n];
+                close(fds[0]);
+
+                int status = 0;
+                if (rc == 0) waitpid(pid, &status, 0);
+                free(argv);
+
+                int code = rc != 0 ? rc : (WIFEXITED(status) ? WEXITSTATUS(status) : -1);
+                NSString *output = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+                output = [output stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+                msg = output.length ? output : [NSString stringWithFormat:@"exit %d", code];
+                if (output.length && code != 0) msg = [NSString stringWithFormat:@"%@\nexit %d", output, code];
+            }
+
+            dispatch_async(dispatch_get_main_queue(), ^{
+                void (^showResult)(void) = ^{
+                    [self showLog:msg];
+                };
+                if (self.presentedViewController == busy) {
+                    [busy dismissViewControllerAnimated:YES completion:showResult];
+                } else {
+                    showResult();
+                }
+            });
+        });
+    }];
 }
 
 - (void)reloadNow {
@@ -588,8 +721,8 @@
     posix_spawn(&pid, argv[0], NULL, NULL, (char **)argv, NULL);
 }
 
-- (void)openInFilza:(NSString *)path {
-    BOOL useFila = [self.prefs[@"opener"] isEqualToString:@"fila"];
+- (void)openMountedPath:(NSString *)path {
+    BOOL useFila = ![self.prefs[@"opener"] isEqualToString:@"filza"];
     NSString *scheme = useFila ? @"fila" : @"filza";
     if (![[UIApplication sharedApplication] canOpenURL:[NSURL URLWithString:[scheme stringByAppendingString:@"://"]]]) {
         [self showPathError:BindFSLoc(useFila ? @"Fila not installed" : @"Filza not installed")];
@@ -620,7 +753,7 @@
         [self showPathError:[NSString stringWithFormat:@"%@\n%@", BindFSLoc(@"Path does not exist, please apply mount first"), @(resolved)]];
         return;
     }
-    // 解析成真实路径传给 Filza
+    // 解析成真实路径，交给当前打开方式
     char real[PATH_MAX];
     const char *realPath = realpath(resolved, real) ? real : resolved;
     NSString *url = [NSString stringWithFormat:@"%@://view%@", scheme, @(realPath)];

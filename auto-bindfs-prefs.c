@@ -17,9 +17,15 @@ int main(int argc, char *argv[]) {
 
     const char *bin = jbroot("/usr/sbin/mount_bindfs");
     
-    if (argc > 1 && !strcmp(argv[1], "mount")) {
-        // 立即挂载
+    if (argc > 2 && !strcmp(argv[1], "mount")) {
+        // 挂载单个路径：mount_bindfs PATH
+        execl(bin, "mount_bindfs", argv[2], NULL);
+    } else if (argc > 1 && !strcmp(argv[1], "mount")) {
+        // 立即挂载全部计划路径
         execl(bin, "mount_bindfs", "--prefs", "mount", NULL);
+    } else if (argc > 2 && !strcmp(argv[1], "unmount")) {
+        // 卸载单个路径：mount_bindfs -u PATH
+        execl(bin, "mount_bindfs", "-u", argv[2], NULL);
     } else if (argc > 2 && !strcmp(argv[1], "reboot")) {
         // 直接处理重启
         int mode = atoi(argv[2]);
