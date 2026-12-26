@@ -439,7 +439,7 @@
     }];
     unmount.backgroundColor = [UIColor systemOrangeColor];
     UISwipeActionsConfiguration *config = [UISwipeActionsConfiguration configurationWithActions:@[open, mount, unmount]];
-    config.performsFirstActionWithFullSwipe = NO;
+    config.performsFirstActionWithFullSwipe = YES;
     return config;
 }
 
