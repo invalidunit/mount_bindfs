@@ -1,6 +1,8 @@
 #import <UIKit/UIKit.h>
 #import <spawn.h>
 #import <sys/wait.h>
+#import <sys/stat.h>
+#import <dirent.h>
 #import <unistd.h>
 #import <objc/runtime.h>
 #import <stdlib.h>
@@ -8,6 +10,10 @@
 
 // 从当前 bundle 加载本地化字符串（用 AdvancedSettingsController 因为两个类在同一个 bundle）
 #define BindFSLoc(key) NSLocalizedStringFromTableInBundle(key, nil, [NSBundle bundleForClass:[AdvancedSettingsController class]], nil)
+
+static BOOL BindFSSchemeInstalled(NSString *scheme) {
+    return [[UIApplication sharedApplication] canOpenURL:[NSURL URLWithString:[scheme stringByAppendingString:@"://"]]];
+}
 
 @class BindFSPrefsController;
 
@@ -32,14 +38,24 @@
     return [self.prefs[@"reboot"] integerValue] != 0;
 }
 
-// 不重载时没有第 2 节（重载延时），后面的节号往前挪
+- (BOOL)showsOpenerChoice {
+    return BindFSSchemeInstalled(@"fila") && BindFSSchemeInstalled(@"filza");
+}
+
+// 可见节按顺序对应：0 挂载根、1 重载方式、2 重载延时、3 打开方式
 - (NSInteger)logicalSection:(NSInteger)section {
-    if (![self showsReloadDelay] && section >= 2) return section + 1;
-    return section;
+    NSMutableArray<NSNumber *> *sections = [NSMutableArray arrayWithObjects:@0, @1, nil];
+    if ([self showsReloadDelay]) [sections addObject:@2];
+    if ([self showsOpenerChoice]) [sections addObject:@3];
+    if (section < 0 || section >= (NSInteger)sections.count) return section;
+    return sections[section].integerValue;
 }
 
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
-    return [self showsReloadDelay] ? 4 : 3;
+    NSInteger count = 2;
+    if ([self showsReloadDelay]) count++;
+    if ([self showsOpenerChoice]) count++;
+    return count;
 }
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section { return 1; }
 
@@ -69,7 +85,6 @@
     cell.selectionStyle = UITableViewCellSelectionStyleNone;
     
     if (section == 0) {
-        // 自定义挂载根 - 左对齐输入框
         UITextField *tf = [[UITextField alloc] initWithFrame:CGRectMake(16, 0, cell.contentView.bounds.size.width - 32, 44)];
         tf.text = self.prefs[@"root"];
         tf.textAlignment = NSTextAlignmentLeft;
@@ -79,7 +94,6 @@
         [tf addTarget:self action:@selector(rootChanged:) forControlEvents:UIControlEventEditingDidEnd];
         [cell.contentView addSubview:tf];
     } else if (section == 1) {
-        // 重载方式
         UISegmentedControl *seg = [[UISegmentedControl alloc] initWithItems:@[
             BindFSLoc(@"No Reload"),
             BindFSLoc(@"Reboot Userspace"),
@@ -95,10 +109,8 @@
         [seg addTarget:self action:@selector(modeChanged:) forControlEvents:UIControlEventValueChanged];
         [cell.contentView addSubview:seg];
     } else if (section == 2) {
-        // 重载延时 - 滑块 + 加减按钮
         CGFloat width = cell.contentView.bounds.size.width;
         
-        // 减号按钮
         UIButton *minusBtn = [UIButton buttonWithType:UIButtonTypeSystem];
         minusBtn.frame = CGRectMake(8, 7, 30, 30);
         [minusBtn setImage:[UIImage systemImageNamed:@"minus.circle"] forState:UIControlStateNormal];
@@ -106,7 +118,6 @@
         [minusBtn addTarget:self action:@selector(delayAdjust:) forControlEvents:UIControlEventTouchUpInside];
         [cell.contentView addSubview:minusBtn];
         
-        // 滑块
         UISlider *slider = [[UISlider alloc] initWithFrame:CGRectMake(42, 7, width - 130, 30)];
         slider.autoresizingMask = UIViewAutoresizingFlexibleWidth;
         slider.minimumValue = 0;
@@ -116,7 +127,6 @@
         [slider addTarget:self action:@selector(delayChanged:) forControlEvents:UIControlEventValueChanged];
         [cell.contentView addSubview:slider];
         
-        // 数值标签
         UILabel *valLabel = [[UILabel alloc] initWithFrame:CGRectMake(width - 84, 7, 40, 30)];
         valLabel.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin;
         valLabel.text = [NSString stringWithFormat:@"%.1fs", slider.value];
@@ -125,7 +135,6 @@
         valLabel.tag = 102;
         [cell.contentView addSubview:valLabel];
         
-        // 加号按钮
         UIButton *plusBtn = [UIButton buttonWithType:UIButtonTypeSystem];
         plusBtn.frame = CGRectMake(width - 40, 7, 30, 30);
         plusBtn.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin;
@@ -194,6 +203,213 @@
     val = roundf(val * 10) / 10;
     slider.value = val;
     [self delayChanged:slider];
+}
+
+@end
+
+@interface FolderPickerController : UITableViewController
+@property (nonatomic, copy) NSString *directory;
+@property (nonatomic, copy) void (^onPick)(NSString *path);
+@property (nonatomic, copy) NSArray<NSDictionary *> *items;
+@property (nonatomic, copy) NSString *selectedPath;
+@property (nonatomic, assign) BOOL loadError;
+- (instancetype)initWithDirectory:(NSString *)directory;
+@end
+
+@implementation FolderPickerController
+
+- (instancetype)initWithDirectory:(NSString *)directory {
+    self = [super initWithStyle:UITableViewStylePlain];
+    if (self) {
+        _directory = directory.length ? [directory copy] : @"/";
+        _items = @[];
+    }
+    return self;
+}
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = [self.directory isEqualToString:@"/"] ? @"/" : self.directory.lastPathComponent;
+    self.tableView.separatorInset = UIEdgeInsetsZero;
+    if (self.navigationController.viewControllers.firstObject == self) {
+        self.navigationItem.leftBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:BindFSLoc(@"Cancel")
+                                                                                  style:UIBarButtonItemStylePlain
+                                                                                 target:self
+                                                                                 action:@selector(cancelPicker)];
+    }
+    self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:BindFSLoc(@"Add")
+                                                                               style:UIBarButtonItemStyleDone
+                                                                              target:self
+                                                                              action:@selector(confirmSelection)];
+    self.navigationItem.rightBarButtonItem.enabled = NO;
+    [self reloadEntries];
+}
+
+- (void)reloadEntries {
+    NSString *directory = self.directory;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSMutableArray *items = [NSMutableArray array];
+        BOOL failed = NO;
+        DIR *dir = opendir(directory.UTF8String);
+        if (!dir) {
+            failed = YES;
+        } else {
+            struct dirent *ent;
+            while ((ent = readdir(dir))) {
+                NSString *name = @(ent->d_name);
+                if (!name.length || [name isEqualToString:@"."] || [name isEqualToString:@".."]) continue;
+                NSString *full = [directory isEqualToString:@"/"] ? [@"/" stringByAppendingString:name] : [directory stringByAppendingPathComponent:name];
+                struct stat st;
+                struct stat lst;
+                if (lstat(full.UTF8String, &lst) != 0) continue;
+                if (stat(full.UTF8String, &st) != 0 || !S_ISDIR(st.st_mode)) continue;
+                [items addObject:@{
+                    @"name": name,
+                    @"path": full,
+                    @"link": @(S_ISLNK(lst.st_mode))
+                }];
+            }
+            closedir(dir);
+        }
+        [items sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+            return [a[@"name"] localizedStandardCompare:b[@"name"]];
+        }];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (![self.directory isEqualToString:directory]) return;
+            self.loadError = failed;
+            self.items = items;
+            [self updateEmptyState];
+            [self.tableView reloadData];
+        });
+    });
+}
+
+- (void)updateEmptyState {
+    if (self.items.count > 0) {
+        self.tableView.backgroundView = nil;
+        return;
+    }
+    UILabel *label = [[UILabel alloc] initWithFrame:self.tableView.bounds];
+    label.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    label.textAlignment = NSTextAlignmentCenter;
+    label.numberOfLines = 0;
+    label.font = [UIFont systemFontOfSize:17];
+    label.textColor = [UIColor secondaryLabelColor];
+    label.text = BindFSLoc(self.loadError ? @"Cannot read folder" : @"No folders");
+    self.tableView.backgroundView = label;
+}
+
+- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
+    return self.items.count;
+}
+
+- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+    UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"dir"];
+    if (!cell) {
+        cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"dir"];
+        cell.selectionStyle = UITableViewCellSelectionStyleNone;
+        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        UIButton *circle = [UIButton buttonWithType:UIButtonTypeSystem];
+        circle.tag = 11;
+        circle.translatesAutoresizingMaskIntoConstraints = NO;
+        [circle addTarget:self action:@selector(circleTapped:) forControlEvents:UIControlEventTouchUpInside];
+        UIImageView *folder = [[UIImageView alloc] init];
+        folder.tag = 12;
+        folder.contentMode = UIViewContentModeScaleAspectFit;
+        folder.translatesAutoresizingMaskIntoConstraints = NO;
+        UILabel *name = [[UILabel alloc] init];
+        name.tag = 13;
+        name.font = [UIFont systemFontOfSize:17];
+        name.translatesAutoresizingMaskIntoConstraints = NO;
+        [cell.contentView addSubview:circle];
+        [cell.contentView addSubview:folder];
+        [cell.contentView addSubview:name];
+        [NSLayoutConstraint activateConstraints:@[
+            [circle.leadingAnchor constraintEqualToAnchor:cell.contentView.leadingAnchor constant:4],
+            [circle.centerYAnchor constraintEqualToAnchor:cell.contentView.centerYAnchor],
+            [circle.widthAnchor constraintEqualToConstant:44],
+            [circle.heightAnchor constraintEqualToConstant:44],
+            [folder.leadingAnchor constraintEqualToAnchor:circle.trailingAnchor constant:2],
+            [folder.centerYAnchor constraintEqualToAnchor:cell.contentView.centerYAnchor],
+            [folder.widthAnchor constraintEqualToConstant:34],
+            [folder.heightAnchor constraintEqualToConstant:28],
+            [name.leadingAnchor constraintEqualToAnchor:folder.trailingAnchor constant:10],
+            [name.trailingAnchor constraintEqualToAnchor:cell.contentView.trailingAnchor constant:-8],
+            [name.centerYAnchor constraintEqualToAnchor:cell.contentView.centerYAnchor],
+        ]];
+    }
+    NSDictionary *item = self.items[indexPath.row];
+    NSString *path = item[@"path"];
+    BOOL selected = [path isEqualToString:self.selectedPath];
+    UIButton *circle = [cell.contentView viewWithTag:11];
+    UILabel *name = [cell.contentView viewWithTag:13];
+    UIImageView *folder = [cell.contentView viewWithTag:12];
+    name.text = item[@"name"];
+    folder.image = [self folderIconLinked:[item[@"link"] boolValue]];
+    [circle setImage:[UIImage systemImageNamed:(selected ? @"checkmark.circle.fill" : @"circle")] forState:UIControlStateNormal];
+    circle.tintColor = selected ? [UIColor systemBlueColor] : [UIColor tertiaryLabelColor];
+    objc_setAssociatedObject(circle, "path", path, OBJC_ASSOCIATION_COPY);
+    UIColor *highlight = [[UIColor systemBlueColor] colorWithAlphaComponent:0.12];
+    UIView *background = [[UIView alloc] init];
+    background.backgroundColor = selected ? highlight : [UIColor systemBackgroundColor];
+    cell.backgroundView = background;
+    cell.backgroundColor = background.backgroundColor;
+    cell.contentView.backgroundColor = [UIColor clearColor];
+    return cell;
+}
+
+- (UIImage *)folderIconLinked:(BOOL)linked {
+    static UIImage *plain;
+    static UIImage *alias;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        UIImageSymbolConfiguration *folderConfig = [UIImageSymbolConfiguration configurationWithPointSize:22 weight:UIImageSymbolWeightRegular];
+        plain = [[UIImage systemImageNamed:@"folder" withConfiguration:folderConfig] imageWithTintColor:[UIColor systemBlueColor] renderingMode:UIImageRenderingModeAlwaysOriginal];
+        UIImageSymbolConfiguration *arrowConfig = [UIImageSymbolConfiguration configurationWithPointSize:10 weight:UIImageSymbolWeightBold];
+        UIImage *arrow = [[UIImage systemImageNamed:@"arrow.turn.up.right" withConfiguration:arrowConfig] imageWithTintColor:[UIColor blackColor] renderingMode:UIImageRenderingModeAlwaysOriginal];
+        CGSize size = plain.size;
+        UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:size];
+        alias = [renderer imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+            [plain drawAtPoint:CGPointZero];
+            CGFloat side = size.height * 0.62;
+            [arrow drawInRect:CGRectMake(-size.width * 0.04, size.height - side * 0.92, side, side)];
+        }];
+    });
+    return linked ? alias : plain;
+}
+
+- (void)circleTapped:(UIButton *)btn {
+    NSString *path = objc_getAssociatedObject(btn, "path");
+    if (!path.length) return;
+    self.selectedPath = [self.selectedPath isEqualToString:path] ? nil : path;
+    self.navigationItem.rightBarButtonItem.enabled = self.selectedPath.length > 0;
+    [self.tableView reloadData];
+}
+
+- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
+    NSString *path = self.items[indexPath.row][@"path"];
+    FolderPickerController *next = [[FolderPickerController alloc] initWithDirectory:path];
+    next.onPick = self.onPick;
+    [self.navigationController pushViewController:next animated:YES];
+}
+
+- (void)confirmSelection {
+    if (!self.selectedPath.length) return;
+    NSString *path = self.selectedPath;
+    void (^callback)(NSString *) = self.onPick;
+    UINavigationController *nav = self.navigationController;
+    if (nav.presentingViewController) {
+        [nav dismissViewControllerAnimated:YES completion:^{
+            if (callback) callback(path);
+        }];
+        return;
+    }
+    if (callback) callback(path);
+    [nav popViewControllerAnimated:YES];
+}
+
+- (void)cancelPicker {
+    [self.navigationController dismissViewControllerAnimated:YES completion:nil];
 }
 
 @end
@@ -281,12 +497,12 @@
 #pragma mark - TableView
 
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
-    if (tableView.tag == 999) return 1;  // credits 页面
+    if (tableView.tag == 999) return 1;
     return 5;
 }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
-    if (tableView.tag == 999) return 1;  // credits 页面只有一行
+    if (tableView.tag == 999) return 1;
     if (section == 0 || section == 2 || section == 3 || section == 4) return 1;
     return [self.prefs[@"path"] count] ?: 1;
 }
@@ -310,7 +526,17 @@
     UIButton *addBtn = [UIButton buttonWithType:UIButtonTypeSystem];
     addBtn.frame = CGRectMake(tableView.bounds.size.width - 60, 5, 30, 30);
     [addBtn setImage:[UIImage systemImageNamed:@"plus"] forState:UIControlStateNormal];
-    [addBtn addTarget:self action:@selector(showAddPath) forControlEvents:UIControlEventTouchUpInside];
+    __weak BindFSPrefsController *weakSelf = self;
+    UIAction *choose = [UIAction actionWithTitle:BindFSLoc(@"Choose Folder") image:[UIImage systemImageNamed:@"folder"] identifier:nil handler:^(__kindof UIAction *action) {
+        [weakSelf presentFolderPicker];
+    }];
+    UIAction *manual = [UIAction actionWithTitle:BindFSLoc(@"Enter Manually") image:[UIImage systemImageNamed:@"keyboard"] identifier:nil handler:^(__kindof UIAction *action) {
+        [weakSelf showInputDialog:BindFSLoc(@"Add Path") text:nil completion:^(NSString *text) {
+            [weakSelf addResolvedPath:text];
+        }];
+    }];
+    addBtn.menu = [UIMenu menuWithTitle:@"" children:@[choose, manual]];
+    addBtn.showsMenuAsPrimaryAction = YES;
     [header addSubview:addBtn];
     return header;
 }
@@ -326,7 +552,6 @@
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
-    // credits 页面
     if (tableView.tag == 999) {
         UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
         cell.textLabel.text = @"Grok (by xAI)";
@@ -396,7 +621,7 @@
     vc.title = BindFSLoc(@"Credits");
     vc.tableView.delegate = self;
     vc.tableView.dataSource = self;
-    vc.tableView.tag = 999;  // 标记为 credits 页面
+    vc.tableView.tag = 999;
     [self.navigationController pushViewController:vc animated:YES];
 }
 
@@ -438,8 +663,14 @@
         done(YES);
     }];
     unmount.backgroundColor = [UIColor systemOrangeColor];
-    UISwipeActionsConfiguration *config = [UISwipeActionsConfiguration configurationWithActions:@[open, mount, unmount]];
-    config.performsFirstActionWithFullSwipe = YES;
+    NSMutableArray<UIContextualAction *> *actions = [NSMutableArray array];
+    if (BindFSSchemeInstalled(@"fila") || BindFSSchemeInstalled(@"filza")) {
+        [actions addObject:open];
+    }
+    [actions addObject:mount];
+    [actions addObject:unmount];
+    UISwipeActionsConfiguration *config = [UISwipeActionsConfiguration configurationWithActions:actions];
+    config.performsFirstActionWithFullSwipe = (actions.firstObject == open);
     return config;
 }
 
@@ -448,11 +679,11 @@
 }
 
 - (UITableViewCellEditingStyle)tableView:(UITableView *)tableView editingStyleForRowAtIndexPath:(NSIndexPath *)indexPath {
-    return UITableViewCellEditingStyleNone;  // 不显示删除按钮
+    return UITableViewCellEditingStyleNone;
 }
 
 - (BOOL)tableView:(UITableView *)tableView shouldIndentWhileEditingRowAtIndexPath:(NSIndexPath *)indexPath {
-    return NO;  // 编辑时不缩进
+    return NO;
 }
 
 - (void)tableView:(UITableView *)tableView moveRowAtIndexPath:(NSIndexPath *)src toIndexPath:(NSIndexPath *)dst {
@@ -477,7 +708,6 @@
     lbl.font = [UIFont boldSystemFontOfSize:18];
     [vc.view addSubview:lbl];
 
-    // 固定高度，适配 iPhone 和 iPad
     CGFloat h = MIN(200, [UIScreen mainScreen].bounds.size.height * 0.25);
     UITextView *tv = [[UITextView alloc] initWithFrame:CGRectMake(20, 100, vc.view.bounds.size.width - 40, h)];
     tv.autoresizingMask = UIViewAutoresizingFlexibleWidth;
@@ -494,7 +724,6 @@
         ph.textColor = [UIColor placeholderTextColor];
         ph.tag = 999;
         [vc.view addSubview:ph];
-        // 监听输入隐藏 placeholder
         [[NSNotificationCenter defaultCenter] addObserverForName:UITextViewTextDidChangeNotification
                                                           object:tv
                                                            queue:nil
@@ -547,17 +776,39 @@
     }
 }
 
-- (void)showAddPath {
-    [self showInputDialog:BindFSLoc(@"Add Path") text:nil completion:^(NSString *text) {
-        NSString *err = nil;
-        NSString *resolved = [self resolvePath:text error:&err];
-        if (!resolved) { [self showPathError:err]; return; }
-        if (![self.prefs[@"path"] containsObject:resolved]) {
-            [self.prefs[@"path"] addObject:resolved];
-            [self savePrefs];
-            [self.tableView reloadData];
+- (void)addResolvedPath:(NSString *)text {
+    NSString *err = nil;
+    NSString *resolved = [self resolvePath:text error:&err];
+    if (!resolved) { [self showPathError:err]; return; }
+    NSMutableArray *paths = self.prefs[@"path"];
+    if ([paths containsObject:resolved]) return;
+    BOOL wasEmpty = paths.count == 0;
+    [paths addObject:resolved];
+    [self savePrefs];
+    NSIndexPath *indexPath = [NSIndexPath indexPathForRow:paths.count - 1 inSection:1];
+    if (wasEmpty) {
+        [self.tableView reloadRowsAtIndexPaths:@[indexPath] withRowAnimation:UITableViewRowAnimationAutomatic];
+    } else {
+        [self.tableView insertRowsAtIndexPaths:@[indexPath] withRowAnimation:UITableViewRowAnimationAutomatic];
+    }
+}
+
+- (void)presentFolderPicker {
+    FolderPickerController *picker = [[FolderPickerController alloc] initWithDirectory:@"/"];
+    __weak BindFSPrefsController *weakSelf = self;
+    picker.onPick = ^(NSString *path) {
+        [weakSelf addResolvedPath:path];
+    };
+    UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:picker];
+    nav.modalPresentationStyle = UIModalPresentationPageSheet;
+    if (@available(iOS 15.0, *)) {
+        UISheetPresentationController *sheet = nav.sheetPresentationController;
+        sheet.prefersGrabberVisible = YES;
+        if (@available(iOS 16.0, *)) {
+            sheet.detents = @[UISheetPresentationControllerDetent.largeDetent];
         }
-    }];
+    }
+    [self presentViewController:nav animated:YES completion:nil];
 }
 
 - (void)editPathAtIndex:(NSInteger)idx {
@@ -722,10 +973,16 @@
 }
 
 - (void)openMountedPath:(NSString *)path {
-    BOOL useFila = ![self.prefs[@"opener"] isEqualToString:@"filza"];
-    NSString *scheme = useFila ? @"fila" : @"filza";
-    if (![[UIApplication sharedApplication] canOpenURL:[NSURL URLWithString:[scheme stringByAppendingString:@"://"]]]) {
-        [self showPathError:BindFSLoc(useFila ? @"Fila not installed" : @"Filza not installed")];
+    BOOL fila = BindFSSchemeInstalled(@"fila");
+    BOOL filza = BindFSSchemeInstalled(@"filza");
+    NSString *scheme = nil;
+    if (fila && filza) {
+        scheme = [self.prefs[@"opener"] isEqualToString:@"filza"] ? @"filza" : @"fila";
+    } else if (fila) {
+        scheme = @"fila";
+    } else if (filza) {
+        scheme = @"filza";
+    } else {
         return;
     }
     NSString *root = self.prefs[@"root"] ?: @".jbroot/bindfs";
@@ -735,7 +992,7 @@
     
     if ([root hasPrefix:@".jbroot/"]) {
         // .jbroot/ 开头：去掉前缀，用 jbroot() 解析
-        NSString *stripped = [root substringFromIndex:8];  // 去掉 ".jbroot/"
+        NSString *stripped = [root substringFromIndex:8];
         fullPath = [NSString stringWithFormat:@"/%@/%@", stripped, cleanPath];
         resolved = jbroot(fullPath.UTF8String);
     } else if ([root hasPrefix:@"/"]) {
@@ -748,12 +1005,10 @@
         resolved = jbroot(fullPath.UTF8String);
     }
     
-    // 检查存在
     if (access(resolved, F_OK) != 0) {
         [self showPathError:[NSString stringWithFormat:@"%@\n%@", BindFSLoc(@"Path does not exist, please apply mount first"), @(resolved)]];
         return;
     }
-    // 解析成真实路径，交给当前打开方式
     char real[PATH_MAX];
     const char *realPath = realpath(resolved, real) ? real : resolved;
     NSString *url = [NSString stringWithFormat:@"%@://view%@", scheme, @(realPath)];

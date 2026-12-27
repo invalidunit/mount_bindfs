@@ -32,9 +32,12 @@
 "Unmounting" = "正在卸载...";
 "Log" = "日志";
 "Copy" = "复制";
+"Choose Folder" = "选择文件夹";
+"Enter Manually" = "手动输入";
+"Add" = "添加";
+"No folders" = "这个文件夹下没有文件夹";
+"Cannot read folder" = "无法读取此文件夹";
 "Path does not exist, please apply mount first" = "路径不存在，请先应用挂载";
-"Filza not installed" = "Filza 未安装";
-"Fila not installed" = "Fila 未安装";
 "RELOAD DELAY" = "重载延时";
 "Reload delay note" = "若默认设置不正常（无法正常进入桌面，卡重启用户空间 Logo 或者卡黑屏），可尝试略微增加挂载后、重载服务之前的等待时间";
 "OPEN WITH" = "打开方式";

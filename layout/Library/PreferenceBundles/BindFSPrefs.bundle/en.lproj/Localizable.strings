@@ -32,9 +32,12 @@
 "Unmounting" = "Unmounting...";
 "Log" = "Log";
 "Copy" = "Copy";
+"Choose Folder" = "Choose Folder";
+"Enter Manually" = "Enter Manually";
+"Add" = "Add";
+"No folders" = "No folders in this folder";
+"Cannot read folder" = "Cannot read this folder";
 "Path does not exist, please apply mount first" = "Path does not exist, please apply mount first";
-"Filza not installed" = "Filza not installed";
-"Fila not installed" = "Fila not installed";
 "RELOAD DELAY" = "Reload Delay";
 "Reload delay note" = "If the default is not right (can't reach the Home Screen, stuck on the userspace-reboot logo, or stuck on a black screen), try slightly increasing the wait after mounting and before services are reloaded.";
 "OPEN WITH" = "OPEN WITH";
