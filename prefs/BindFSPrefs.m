@@ -317,12 +317,20 @@ static BOOL BindFSSchemeInstalled(NSString *scheme) {
         folder.tag = 12;
         folder.contentMode = UIViewContentModeScaleAspectFit;
         folder.translatesAutoresizingMaskIntoConstraints = NO;
+        UIImageView *arrow = [[UIImageView alloc] init];
+        arrow.tag = 14;
+        arrow.contentMode = UIViewContentModeScaleAspectFit;
+        arrow.tintColor = [UIColor labelColor];
+        UIImageSymbolConfiguration *arrowConfig = [UIImageSymbolConfiguration configurationWithPointSize:11 weight:UIImageSymbolWeightBold];
+        arrow.image = [[UIImage systemImageNamed:@"arrow.turn.up.right" withConfiguration:arrowConfig] imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+        arrow.translatesAutoresizingMaskIntoConstraints = NO;
         UILabel *name = [[UILabel alloc] init];
         name.tag = 13;
         name.font = [UIFont systemFontOfSize:17];
         name.translatesAutoresizingMaskIntoConstraints = NO;
         [cell.contentView addSubview:circle];
         [cell.contentView addSubview:folder];
+        [cell.contentView addSubview:arrow];
         [cell.contentView addSubview:name];
         [NSLayoutConstraint activateConstraints:@[
             [circle.leadingAnchor constraintEqualToAnchor:cell.contentView.leadingAnchor constant:4],
@@ -333,6 +341,10 @@ static BOOL BindFSSchemeInstalled(NSString *scheme) {
             [folder.centerYAnchor constraintEqualToAnchor:cell.contentView.centerYAnchor],
             [folder.widthAnchor constraintEqualToConstant:34],
             [folder.heightAnchor constraintEqualToConstant:28],
+            [arrow.leadingAnchor constraintEqualToAnchor:folder.leadingAnchor constant:-1],
+            [arrow.bottomAnchor constraintEqualToAnchor:folder.bottomAnchor constant:2],
+            [arrow.widthAnchor constraintEqualToConstant:14],
+            [arrow.heightAnchor constraintEqualToConstant:14],
             [name.leadingAnchor constraintEqualToAnchor:folder.trailingAnchor constant:10],
             [name.trailingAnchor constraintEqualToAnchor:cell.contentView.trailingAnchor constant:-8],
             [name.centerYAnchor constraintEqualToAnchor:cell.contentView.centerYAnchor],
@@ -344,8 +356,10 @@ static BOOL BindFSSchemeInstalled(NSString *scheme) {
     UIButton *circle = [cell.contentView viewWithTag:11];
     UILabel *name = [cell.contentView viewWithTag:13];
     UIImageView *folder = [cell.contentView viewWithTag:12];
+    UIImageView *arrow = [cell.contentView viewWithTag:14];
     name.text = item[@"name"];
-    folder.image = [self folderIconLinked:[item[@"link"] boolValue]];
+    folder.image = [self folderIcon];
+    arrow.hidden = ![item[@"link"] boolValue];
     [circle setImage:[UIImage systemImageNamed:(selected ? @"checkmark.circle.fill" : @"circle")] forState:UIControlStateNormal];
     circle.tintColor = selected ? [UIColor systemBlueColor] : [UIColor tertiaryLabelColor];
     objc_setAssociatedObject(circle, "path", path, OBJC_ASSOCIATION_COPY);
@@ -358,24 +372,14 @@ static BOOL BindFSSchemeInstalled(NSString *scheme) {
     return cell;
 }
 
-- (UIImage *)folderIconLinked:(BOOL)linked {
+- (UIImage *)folderIcon {
     static UIImage *plain;
-    static UIImage *alias;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         UIImageSymbolConfiguration *folderConfig = [UIImageSymbolConfiguration configurationWithPointSize:22 weight:UIImageSymbolWeightRegular];
         plain = [[UIImage systemImageNamed:@"folder" withConfiguration:folderConfig] imageWithTintColor:[UIColor systemBlueColor] renderingMode:UIImageRenderingModeAlwaysOriginal];
-        UIImageSymbolConfiguration *arrowConfig = [UIImageSymbolConfiguration configurationWithPointSize:10 weight:UIImageSymbolWeightBold];
-        UIImage *arrow = [[UIImage systemImageNamed:@"arrow.turn.up.right" withConfiguration:arrowConfig] imageWithTintColor:[UIColor blackColor] renderingMode:UIImageRenderingModeAlwaysOriginal];
-        CGSize size = plain.size;
-        UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:size];
-        alias = [renderer imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
-            [plain drawAtPoint:CGPointZero];
-            CGFloat side = size.height * 0.62;
-            [arrow drawInRect:CGRectMake(-size.width * 0.04, size.height - side * 0.92, side, side)];
-        }];
     });
-    return linked ? alias : plain;
+    return plain;
 }
 
 - (void)circleTapped:(UIButton *)btn {

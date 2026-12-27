@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
+#include <stdarg.h>
 #include <pthread.h>
 #include <dirent.h>
 #include <CoreFoundation/CoreFoundation.h>
@@ -294,7 +295,34 @@ static int do_unmount(const char *path) {
 // 处理单个路径
 // ============================================================================
 
-static int handle_one_path(const char *path_in, const char *mount_base, int copy_mode, int is_unmount) {
+typedef struct {
+    char *data;
+    size_t len;
+    size_t cap;
+} logbuf_t;
+
+static void log_add(logbuf_t *log, const char *fmt, ...) {
+    char line[1024];
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(line, sizeof(line), fmt, ap);
+    va_end(ap);
+    if (n < 0) return;
+    size_t add = (size_t)n < sizeof(line) ? (size_t)n : sizeof(line) - 1;
+    if (log->len + add + 1 > log->cap) {
+        size_t cap = log->cap ? log->cap * 2 : 2048;
+        while (cap < log->len + add + 1) cap *= 2;
+        char *next = realloc(log->data, cap);
+        if (!next) return;
+        log->data = next;
+        log->cap = cap;
+    }
+    memcpy(log->data + log->len, line, add);
+    log->len += add;
+    log->data[log->len] = '\0';
+}
+
+static int handle_one_path(const char *path_in, const char *mount_base, int copy_mode, int is_unmount, logbuf_t *log) {
     char path_buf[PATH_MAX];
     strlcpy(path_buf, path_in, sizeof(path_buf));
     strip_trailing_slash(path_buf);
@@ -302,7 +330,7 @@ static int handle_one_path(const char *path_in, const char *mount_base, int copy
     
     char real_path[PATH_MAX];
     if (!realpath(path_buf, real_path)) {
-        printf("status: Failure\nLog: source path not found: %s\n", path_buf);
+        log_add(log, "status: Failure\nLog: source path not found: %s\n", path_buf);
         return 1;
     }
     strip_trailing_slash(real_path);
@@ -312,24 +340,24 @@ static int handle_one_path(const char *path_in, const char *mount_base, int copy
     strip_trailing_slash(dst);
     
     if (is_unmount) {
-        printf("Will unmount \"%s\"\n", real_path);
+        log_add(log, "Will unmount \"%s\"\n", real_path);
         if (!is_bindfs_mounted(real_path)) {
-            printf("status: Failure\nLog: not mounted: %s\n", real_path);
+            log_add(log, "status: Failure\nLog: not mounted: %s\n", real_path);
             return 1;
         }
         if (do_unmount(real_path) != 0) {
-            printf("status: Failure\nLog: unmount failed\n");
+            log_add(log, "status: Failure\nLog: unmount failed\n");
             return 1;
         }
-        printf("status: Success\n");
+        log_add(log, "status: Success\n");
         return 0;
     }
     
-    printf("Will mount \"%s\" -> \"%s\"\n", dst, real_path);
+    log_add(log, "Will mount \"%s\" -> \"%s\"\n", dst, real_path);
     
     if (is_bindfs_mounted(real_path)) {
         if (copy_mode != 1) {
-            printf("status: Skipped\nLog: already mounted: %s\n", real_path);
+            log_add(log, "status: Skipped\nLog: already mounted: %s\n", real_path);
             return 2;
         }
         do_unmount(real_path);
@@ -342,7 +370,7 @@ static int handle_one_path(const char *path_in, const char *mount_base, int copy
     
     if (need_copy) {
         if (copy_dir(real_path, dst) != 0) {
-            printf("status: Failure\nLog: copy failed\n");
+            log_add(log, "status: Failure\nLog: copy failed\n");
             return 1;
         }
     } else if (copy_mode == 2) {
@@ -350,10 +378,10 @@ static int handle_one_path(const char *path_in, const char *mount_base, int copy
     }
     
     if (do_mount(dst, real_path) != 0) {
-        printf("status: Failure\nLog: mount failed\n");
+        log_add(log, "status: Failure\nLog: mount failed\n");
         return 1;
     }
-    printf("status: Success\n");
+    log_add(log, "status: Success\n");
     return 0;
 }
 
@@ -367,11 +395,12 @@ typedef struct {
     int copy_mode;
     int is_unmount;
     int result;
+    logbuf_t log;
 } thread_args_t;
 
 static void *thread_worker(void *arg) {
     thread_args_t *a = arg;
-    a->result = handle_one_path(a->path, a->mount_base, a->copy_mode, a->is_unmount);
+    a->result = handle_one_path(a->path, a->mount_base, a->copy_mode, a->is_unmount, &a->log);
     return NULL;
 }
 
@@ -642,27 +671,32 @@ int main(int argc, char *argv[]) {
         return 0;
     }
     
-    // ---------- 多线程并发处理 ----------
+    // 并行挂载。每个线程先把日志攒进自己的缓冲区，结束后按路径顺序整段输出。
     pthread_t threads[MAX_PATHS];
     thread_args_t args[MAX_PATHS];
-    
+    int exit_status = 0;
+    int mounted_count = 0;
+
     for (int i = 0; i < path_count; i++) {
+        memset(&args[i], 0, sizeof(args[i]));
         args[i].path = paths[i];
         args[i].mount_base = mount_base;
         args[i].copy_mode = copy_mode;
         args[i].is_unmount = is_unmount;
-        args[i].result = 0;
         pthread_create(&threads[i], NULL, thread_worker, &args[i]);
     }
-    
-    int exit_status = 0;
-    int mounted_count = 0;
     for (int i = 0; i < path_count; i++) {
         pthread_join(threads[i], NULL);
         if (args[i].result == 0) mounted_count++;
         else if (args[i].result != 2) exit_status = 1;
+        if (args[i].log.data && args[i].log.len) {
+            if (i > 0) fputc('\n', stdout);
+            fwrite(args[i].log.data, 1, args[i].log.len, stdout);
+        }
+        free(args[i].log.data);
         free(paths[i]);
     }
+    fflush(stdout);
     
     // 自动模式：至少有一个真正新挂载才生效
     if (is_auto && exit_status == 0 && mounted_count > 0) {
