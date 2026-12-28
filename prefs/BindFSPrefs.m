@@ -636,9 +636,19 @@ static BOOL BindFSSchemeInstalled(NSString *scheme) {
 - (UISwipeActionsConfiguration *)tableView:(UITableView *)tableView trailingSwipeActionsConfigurationForRowAtIndexPath:(NSIndexPath *)indexPath {
     if (indexPath.section != 1 || [self.prefs[@"path"] count] == 0) return nil;
     UIContextualAction *del = [UIContextualAction contextualActionWithStyle:UIContextualActionStyleDestructive title:BindFSLoc(@"Delete") handler:^(UIContextualAction *a, UIView *v, void (^done)(BOOL)) {
-        [self.prefs[@"path"] removeObjectAtIndex:indexPath.row];
+        NSMutableArray *paths = self.prefs[@"path"];
+        if (indexPath.row >= paths.count) {
+            done(NO);
+            return;
+        }
+        [paths removeObjectAtIndex:indexPath.row];
         [self savePrefs];
-        [tableView deleteRowsAtIndexPaths:@[indexPath] withRowAnimation:UITableViewRowAnimationAutomatic];
+        if (paths.count == 0) {
+            // 最后一条路径变为空状态提示，分区行数仍为一。
+            [tableView reloadRowsAtIndexPaths:@[indexPath] withRowAnimation:UITableViewRowAnimationNone];
+        } else {
+            [tableView deleteRowsAtIndexPaths:@[indexPath] withRowAnimation:UITableViewRowAnimationAutomatic];
+        }
         done(YES);
     }];
     UIContextualAction *edit = [UIContextualAction contextualActionWithStyle:UIContextualActionStyleNormal title:BindFSLoc(@"Edit") handler:^(UIContextualAction *a, UIView *v, void (^done)(BOOL)) {
