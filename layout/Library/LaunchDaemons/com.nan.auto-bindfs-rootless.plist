@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+    <dict>
+        <key>Label</key>
+        <string>com.nan.auto-bindfs</string>
+        <key>ProcessType</key>
+        <string>Interactive</string>
+        <key>POSIXSpawnType</key>
+        <string>Interactive</string>
+        <key>Program</key>
+        <string>/var/jb/bin/sh</string>
+        <key>ProgramArguments</key>
+        <array>
+            <string>/var/jb/bin/sh</string>
+            <string>/var/jb/usr/libexec/mount_bindfs/auto-bindfs-wrapper</string>
+            <string>--auto</string>
+        </array>
+        <key>RunAtLoad</key>
+        <true/>
+        <key>KeepAlive</key>
+        <false/>
+    </dict>
+</plist>

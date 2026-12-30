@@ -33,5 +33,13 @@ clean::
 before-package::
 	ldid -Sentitlements.plist $(THEOS_STAGING_DIR)/usr/sbin/mount_bindfs
 	ldid -Sentitlements.plist $(THEOS_STAGING_DIR)/usr/libexec/mount_bindfs/auto-bindfs-prefs
-	chmod 0755 $(THEOS_STAGING_DIR)/usr/libexec/mount_bindfs/auto-bindfs-wrapper
 	chmod 4755 $(THEOS_STAGING_DIR)/usr/libexec/mount_bindfs/auto-bindfs-prefs
+	@set -e; \
+	daemon_dir=$$(find "$(THEOS_STAGING_DIR)" -type d -path '*/Library/LaunchDaemons' | head -n 1); \
+	bin_dir=$$(find "$(THEOS_STAGING_DIR)" -type d -path '*/usr/libexec/mount_bindfs' | head -n 1); \
+	if [ -z "$$daemon_dir" ] || [ -z "$$bin_dir" ]; then echo "scheme layout: staged files not found" >&2; exit 1; fi; \
+	mv "$$daemon_dir/com.nan.auto-bindfs-$(SCHEME).plist" "$$daemon_dir/com.nan.auto-bindfs.plist"; \
+	rm -f "$$daemon_dir"/com.nan.auto-bindfs-*.plist; \
+	mv "$$bin_dir/auto-bindfs-wrapper-$(SCHEME)" "$$bin_dir/auto-bindfs-wrapper"; \
+	rm -f "$$bin_dir"/auto-bindfs-wrapper-*; \
+	chmod 0755 "$$bin_dir/auto-bindfs-wrapper"

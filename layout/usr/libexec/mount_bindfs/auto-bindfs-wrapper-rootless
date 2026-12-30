@@ -1,0 +1,3 @@
+#!/bin/sh
+
+exec /var/jb/usr/sbin/mount_bindfs "$@"
